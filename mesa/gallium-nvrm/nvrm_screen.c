@@ -1035,7 +1035,7 @@ nvrm_get_disk_shader_cache(struct pipe_screen *pscreen)
 static void
 nvrm_set_max_shader_compiler_threads(struct pipe_screen *pscreen, unsigned max_threads)
 {
-   util_queue_adjust_num_threads(&nvrm_screen(pscreen)->compile_queue, max_threads, false);
+   util_queue_adjust_num_threads(&nvrm_screen(pscreen)->compile_queue, max_threads);
 }
 
 /* GL_COMPLETION_STATUS (main/shaderapi.c): non-blocking. */

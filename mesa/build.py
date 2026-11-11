@@ -19,7 +19,7 @@ import cc_launcher  # NATIVE_CC_LAUNCHER (ccache) in front of the C/C++ compiler
 from fetch import fetch, retry_run  # pinned downloads: mirrors, retries, verified before kept
 import android_libelf
 
-PIN = "ddaf85e353442d9d7f192fdcf1823e652e3f2ee3"  # tag mesa-26.2.5 (2026-10-14)
+PIN = "8e87a503ebd91408c88596d1b9eeb5f4c0b2088d"  # tag mesa-26.2.6 (2026-10-28)
 SOURCE = ROOT / "build/mesa-rm-source"
 TOOLS = ROOT / "build/nak-tools/bin"
 DEPS = ROOT / "build/nvk-host-deps"

@@ -576,7 +576,7 @@ mod tests {
         }
         assert_eq!(
             (present, size_only, with_range, with_wc),
-            (90, 2, 88, 57),
+            (91, 2, 89, 58),
             "update only after rerunning the exact-tag static BAR1 C oracle"
         );
     }
@@ -925,7 +925,7 @@ mod tests {
             assert_eq!(wire.bytes, [0x22, 0, 0, 0, 10, 0, 0, 0], "{version}");
             checked += 1;
         }
-        assert_eq!(checked, 225);
+        assert_eq!(checked, 226);
     }
     #[test]
     fn cpu_unmap_cookie_preserves_full_width_and_public_status_offset() {
@@ -964,7 +964,7 @@ mod tests {
             checked += 1;
         }
         assert_eq!(
-            checked, 225,
+            checked, 226,
             "update only after running the exact-tag C oracle"
         );
     }
@@ -1106,23 +1106,24 @@ mod tests {
             external += usize::from(crate::external::validate_compat(c).is_ok());
             fences += usize::from(crate::fences::validate_compat(c).is_ok());
         }
-        assert_eq!(clients, 225);
-        assert_eq!(external, 225);
-        assert_eq!(fences, 137);
+        assert_eq!(clients, 226);
+        assert_eq!(external, 226);
+        assert_eq!(fences, 138);
     }
     #[test]
     fn exact_membership_and_unknown_version_are_distinct() {
-        assert_eq!(data::VERSIONS.len(), 335);
+        assert_eq!(data::VERSIONS.len(), 336);
         assert_eq!(
             data::VERSIONS
                 .iter()
                 .filter(|(v, _)| Compat::for_version(v).unwrap().require_client_abi().is_ok())
                 .count(),
-            225
+            226
         );
         assert!(Compat::for_version("580.94.13").is_ok());
         assert!(Compat::for_version("580.94.14").is_err());
         assert!(Compat::for_version("615.999").is_err());
+        assert!(Compat::for_version("620.73.05").is_err());
         assert!(Compat::for_version("470.256.02")
             .unwrap()
             .require_client_abi()
@@ -1138,6 +1139,40 @@ mod tests {
                 .unwrap()
                 .require_client_abi()
                 .is_ok());
+        }
+    }
+    #[test]
+    fn r620_allocations_zero_reserved_handles_and_relocate_internal_flags() {
+        let group = abi::ChannelGroup {
+            vaspace: 0x1122_3344,
+            flags: 0x8877_6655,
+            ..Default::default()
+        };
+        let context = abi::ContextShare {
+            vaspace: group.vaspace,
+            flags: 2,
+            subcontext: 7,
+        };
+        for (version, group_size, context_size) in
+            [("615.78.08", 28, 12), ("620.73.04", 32, 16)]
+        {
+            let c = Compat::for_version(version).unwrap();
+            c.require_client_abi().unwrap();
+            let group_wire = c
+                .pack(c.allocation_layout(0xa06c, 28).unwrap().unwrap(), &group)
+                .unwrap();
+            let context_wire = c
+                .pack(c.allocation_layout(0x9067, 12).unwrap().unwrap(), &context)
+                .unwrap();
+            let mut expected_group = vec![0; group_size];
+            expected_group[8..12].copy_from_slice(&group.vaspace.to_ne_bytes());
+            expected_group[group_size - 4..].copy_from_slice(&group.flags.to_ne_bytes());
+            let mut expected_context = vec![0; context_size];
+            expected_context[..4].copy_from_slice(&context.vaspace.to_ne_bytes());
+            expected_context[4..8].copy_from_slice(&context.flags.to_ne_bytes());
+            expected_context[8..12].copy_from_slice(&context.subcontext.to_ne_bytes());
+            assert_eq!(group_wire.bytes, expected_group, "{version}");
+            assert_eq!(context_wire.bytes, expected_context, "{version}");
         }
     }
     #[test]

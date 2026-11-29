@@ -3585,6 +3585,14 @@
    "sha256": "41bf060d5c872506a365c01d4922b83a4fe49d51334f74d0ba53ec982ec9b8d0"
   },
   {
+   "path": "build/rm-abi-stability/ranges/probe/620.73.04/probe-m64.tsv",
+   "sha256": "18fe7de21d3adf1789ba53d9807d5c73e1e2d7ca626aae1b7e5a2b5905f31d9d"
+  },
+  {
+   "path": "build/rm-abi-stability/ranges/probe/620.73.04/probe-m32.tsv",
+   "sha256": "2d354a515724e977c7f33e105a49a2b0ae0f57aaa841720b9139f89bd1a0e5f7"
+  },
+  {
    "path": "build/rm-abi-stability/lifecycle/515.105.01/probe-m64.tsv",
    "sha256": "fdd0eb5a8d548294d3e53053f992f2a2304022ef7c6c90e70526aa14158a5e72"
   },
@@ -6283,6 +6291,18 @@
   {
    "path": "build/rm-abi-stability/lifecycle/615.78.08/provenance.json",
    "sha256": "104b74d6ec1edb94838d2e6bb92e1c6e08bc5c2b77db76e75ba14e43687956b9"
+  },
+  {
+   "path": "build/rm-abi-stability/lifecycle/620.73.04/probe-m64.tsv",
+   "sha256": "67095c7093f1896032177993fdc2ecb71a17bf65196cf9a68124f35eb4589a27"
+  },
+  {
+   "path": "build/rm-abi-stability/lifecycle/620.73.04/probe-m32.tsv",
+   "sha256": "67095c7093f1896032177993fdc2ecb71a17bf65196cf9a68124f35eb4589a27"
+  },
+  {
+   "path": "build/rm-abi-stability/lifecycle/620.73.04/provenance.json",
+   "sha256": "2d2b1e5cdf47944ca0ac6aea22c310eaa9074f009fc04b8ebbfdd09e266ab6c0"
   },
   {
    "path": "build/rm-abi-stability/static-bar1/515.105.01/probe-m64.tsv",
@@ -8985,6 +9005,18 @@
    "sha256": "144e5ee63f118d2979653ec4751b55426aa310c16c770819e4b7b60497d60fb8"
   },
   {
+   "path": "build/rm-abi-stability/static-bar1/620.73.04/probe-m64.tsv",
+   "sha256": "2750946770bbb31fbe1b1eb430db9e00722d18b7c6942db652a6f05be7bf4ae2"
+  },
+  {
+   "path": "build/rm-abi-stability/static-bar1/620.73.04/probe-m32.tsv",
+   "sha256": "2750946770bbb31fbe1b1eb430db9e00722d18b7c6942db652a6f05be7bf4ae2"
+  },
+  {
+   "path": "build/rm-abi-stability/static-bar1/620.73.04/provenance.json",
+   "sha256": "fc2a72aab0e822bac716a581ccae3de7e1126a35831bf52271143eff62becea4"
+  },
+  {
    "path": "build/rm-abi-stability/zcull/515.105.01/probe-m64.tsv",
    "sha256": "ad455880d7bb5a1ee41b8a8e5458ea2378febc87f668d99a574e67aa796992b8"
   },
@@ -11683,6 +11715,18 @@
   {
    "path": "build/rm-abi-stability/zcull/615.78.08/provenance.json",
    "sha256": "f2d9e286a000ffef2acf107c8a4716224c0d7bdde4f7ba7a7801e449d30a6755"
+  },
+  {
+   "path": "build/rm-abi-stability/zcull/620.73.04/probe-m64.tsv",
+   "sha256": "ad455880d7bb5a1ee41b8a8e5458ea2378febc87f668d99a574e67aa796992b8"
+  },
+  {
+   "path": "build/rm-abi-stability/zcull/620.73.04/probe-m32.tsv",
+   "sha256": "ad455880d7bb5a1ee41b8a8e5458ea2378febc87f668d99a574e67aa796992b8"
+  },
+  {
+   "path": "build/rm-abi-stability/zcull/620.73.04/provenance.json",
+   "sha256": "e46bd3353c8f40241a618067d382fc75c5a2fa31205144db05ea479cebb17e6f"
   },
   {
    "path": "build/rm-abi-stability/video/515.105.01/probe-m64.tsv",
@@ -14385,6 +14429,18 @@
    "sha256": "d8de4a4a63ee47c1e7a0a1877fc081974c83cbfdea22fcf0fbd469e7b87254de"
   },
   {
+   "path": "build/rm-abi-stability/video/620.73.04/probe-m64.tsv",
+   "sha256": "e08b233526ef213e75208e6d0a009dba5b6cf8d1b294123be1cb0e66ec6b2b39"
+  },
+  {
+   "path": "build/rm-abi-stability/video/620.73.04/probe-m32.tsv",
+   "sha256": "e08b233526ef213e75208e6d0a009dba5b6cf8d1b294123be1cb0e66ec6b2b39"
+  },
+  {
+   "path": "build/rm-abi-stability/video/620.73.04/provenance.json",
+   "sha256": "2f41f1921ab315ea3c2ad14fa81038f067847258c44b4b91a1db82c099a7b9e6"
+  },
+  {
    "path": "build/rm-abi-stability/subcontext/515.105.01/probe-m64.tsv",
    "sha256": "b60f60474446f9b080cee54cdeefee096cf86fcf01150b7e1ce7100f246edad4"
   },
@@ -17083,10 +17139,22 @@
   {
    "path": "build/rm-abi-stability/subcontext/615.78.08/provenance.json",
    "sha256": "b2b4d0d6a11dc9149fb6278d5e77f476e21e47e6b9496f153bc53908e269fb42"
+  },
+  {
+   "path": "build/rm-abi-stability/subcontext/620.73.04/probe-m64.tsv",
+   "sha256": "86419f81c2083b49cc0adb110f68c3a32d0c07813b8290fb816e036bd1cb323c"
+  },
+  {
+   "path": "build/rm-abi-stability/subcontext/620.73.04/probe-m32.tsv",
+   "sha256": "86419f81c2083b49cc0adb110f68c3a32d0c07813b8290fb816e036bd1cb323c"
+  },
+  {
+   "path": "build/rm-abi-stability/subcontext/620.73.04/provenance.json",
+   "sha256": "db73f81caf059f41193cdeba407bc5a482d6d694e9a2c59af8085ec4fc314e42"
   }
  ],
- "exact_tags": 335,
- "profiles": 21,
- "layouts": 91,
+ "exact_tags": 336,
+ "profiles": 22,
+ "layouts": 93,
  "authority": "Independent C public-header probes, m32/m64. No closed-core semantics inferred. No pre515 missing struct inferred."
 }

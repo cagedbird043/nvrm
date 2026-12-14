@@ -1207,7 +1207,7 @@ impl OutputAllocator {
         if size == 0 {
             return Err(VideoError::Invalid("empty output allocation".into()));
         }
-        let memory = self.device.allocate_vram(size)?;
+        let memory = self.device.allocate_prime_output(size)?;
         let mut mapping = memory.map()?;
         let zero = vec![0u8; size.min(65536)];
         let mut offset = 0;

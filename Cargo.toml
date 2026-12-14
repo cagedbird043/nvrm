@@ -51,6 +51,7 @@ debug = 1
 
 [dependencies]
 ash = { version = "=0.38.0", default-features = false, features = ["std", "debug"] }
+sha2 = { version = "0.10.9", default-features = false }
 
 [features]
 default = ["prototype-vulkan"]

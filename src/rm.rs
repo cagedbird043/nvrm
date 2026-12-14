@@ -126,7 +126,7 @@ impl Client {
         let cpu_page_size =
             platform::validate_runtime().map_err(|e| Error::Io("validate CPU mapping ABI", e))?;
         let version = runtime_version()?;
-        let compat = Compat::for_version(&version)?;
+        let compat = crate::compat::external::runtime(&version)?;
         compat.require_client_abi()?;
         if version.len() >= 64 {
             return Err(Error::Contract("driver version exceeds RM buffer".into()));

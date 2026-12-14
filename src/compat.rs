@@ -45,6 +45,8 @@ impl Profile {
 #[rustfmt::skip]
 #[path = "compat_data.rs"]
 mod data;
+#[path = "compat_external.rs"]
+pub(crate) mod external;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Compat {
@@ -57,6 +59,7 @@ impl Compat {
             .ok_or_else(|| Error::Contract(format!("NVIDIA {version}: no exact public ABI profile; generate and verify that release before use")))?;
         Ok(Self { version, profile })
     }
+    /// Measured release that defines this layout. Client::version is the loaded driver.
     pub fn version(&self) -> &'static str {
         self.version
     }

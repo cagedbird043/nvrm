@@ -302,6 +302,8 @@ pub struct Session {
     /// HDR static metadata declared by the unit that decoded each surface (a
     /// show_existing_frame outputs the metadata of the frame it shows).
     surface_hdr: Vec<HdrStaticMetadata>,
+    /// Only the built-in decoders receive complete elementary-stream units.
+    bitstream_input: bool,
     /// Last HDR declaration of the stream (carried to pictures of later units).
     current_hdr: HdrStaticMetadata,
     /// Set when a unit returned `VideoError::Resize`: the session only drains from
@@ -349,10 +351,11 @@ impl Session {
         if class == 0 {
             return Err(VideoError::Unsupported("GPU exposes no NVDEC class".into()));
         }
-        let caps = if custom.is_some() {
-            super::external_caps(info.codec, class, &dev.engine0)
-        } else {
+        let bitstream_input = custom.is_none();
+        let caps = if bitstream_input {
             super::caps(info.codec, class, &dev.engine0)
+        } else {
+            super::external_caps(info.codec, class, &dev.engine0)
         };
         if caps.supported == 0 {
             let why = if let Some(gap) = super::class_gap(info.codec, class) {
@@ -490,6 +493,7 @@ impl Session {
             surface_copy: vec![0; surfaces.len()],
             weave_stage: None,
             surface_hdr: vec![HdrStaticMetadata::default(); surfaces.len()],
+            bitstream_input,
             current_hdr: HdrStaticMetadata::default(),
             resize_needed: None,
             shown: 0,
@@ -592,13 +596,11 @@ impl Session {
         self.poll_status()?;
         let shown_before = self.shown;
         if !data.is_empty() {
-            // HDR static metadata is stream syntax (SEI / metadata OBU), not engine
-            // state: parse it before any decoder state changes and attach it to the
-            // pictures this unit produces. Declarations persist: a stream usually
-            // declares the mastering display / content light level once, and every later
-            // picture is displayed with them until a new declaration replaces the group.
-            let declared = super::hdr::parse_unit(self.info.codec, data)?;
-            self.current_hdr.merge(declared);
+            // Parameter-driven frontends supply slices or tiles. Scanning those bytes
+            // as complete SEI/OBU syntax can invent HDR declarations or reject a frame.
+            if self.bitstream_input {
+                self.current_hdr.merge(super::hdr::parse_unit(self.info.codec, data)?);
+            }
             let hdr = self.current_hdr;
             let need = self.codec.surfaces_needed(data)?;
             let free = self.free_surfaces().len();

@@ -27,23 +27,20 @@ fn fingerprint(profile: &Profile) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn parse(text: &str) -> std::result::Result<Vec<(&str, Compat)>, &'static str> {
+fn resolve(text: &str, requested: &str) -> std::result::Result<Compat, &'static str> {
     let (header, rows) = text.split_once('\n').ok_or("missing header")?;
     let digest = header.strip_prefix("NVRM-MAP-1 ").ok_or("unknown format")?;
     if rows.is_empty() || !rows.ends_with('\n') || digest != format!("{:x}", Sha256::digest(rows)) {
         return Err("incomplete map or SHA-256 mismatch");
     }
-    let mut entries = Vec::new();
+    let mut previous = None;
+    let mut selected = None;
     let mut verified = None;
     for row in rows.lines() {
         let mut words = row.split(' ');
-        let (Some(version), Some(source), Some(base), Some(expected), None) = (
-            words.next(),
-            words.next(),
-            words.next(),
-            words.next(),
-            words.next(),
-        ) else {
+        let [Some(version), Some(source), Some(base), Some(expected), None] =
+            std::array::from_fn(|_| words.next())
+        else {
             return Err("invalid record");
         };
         if version.len() >= 64
@@ -56,7 +53,7 @@ fn parse(text: &str) -> std::result::Result<Vec<(&str, Compat)>, &'static str> {
         {
             return Err("invalid release or source commit");
         }
-        if entries.last().is_some_and(|&(v, _)| v >= version)
+        if previous.is_some_and(|v| v >= version)
             || data::VERSIONS.iter().any(|&(v, _)| v == version)
         {
             return Err("unsorted, duplicate or built-in release");
@@ -68,9 +65,12 @@ fn parse(text: &str) -> std::result::Result<Vec<(&str, Compat)>, &'static str> {
             }
             verified = Some((base, expected));
         }
-        entries.push((version, compiled));
+        previous = Some(version);
+        if version == requested {
+            selected = Some(compiled);
+        }
     }
-    Ok(entries)
+    selected.ok_or("no exact measured ABI; update nvrm-abi-data")
 }
 
 fn load() -> Result<String> {
@@ -96,16 +96,7 @@ pub(crate) fn runtime(version: &str) -> Result<Compat> {
         return Ok(builtin);
     }
     let text = load()?;
-    parse(&text)
-        .map_err(|why| Error::Contract(format!("NVIDIA ABI map: {why}")))?
-        .into_iter()
-        .find(|&(v, _)| v == version)
-        .map(|(_, compiled)| compiled)
-        .ok_or_else(|| {
-            Error::Contract(format!(
-                "NVIDIA {version}: no exact measured ABI; update nvrm-abi-data"
-            ))
-        })
+    resolve(&text, version).map_err(|why| Error::Contract(format!("NVIDIA {version}: {why}")))
 }
 
 #[cfg(test)]
@@ -119,7 +110,6 @@ mod tests {
 
     #[test]
     fn measured_releases_use_the_compiled_r620_layout() {
-        let entries = parse(MAP).unwrap();
         let base = Compat::for_version("620.73.04").unwrap();
         for v in [
             "620.70.06",
@@ -128,10 +118,10 @@ mod tests {
             "621.73.03",
             "621.73.04",
         ] {
-            let &(_, profile) = entries.iter().find(|&&(name, _)| name == v).unwrap();
-            assert!(std::ptr::eq(profile.profile, base.profile));
+            let compiled = resolve(MAP, v).unwrap();
+            assert_eq!(compiled.version(), base.version());
         }
-        assert!(!entries.iter().any(|&(v, _)| v == "620.85.03"));
+        assert!(resolve(MAP, "620.85.03").is_err());
     }
 
     #[test]
@@ -148,7 +138,7 @@ mod tests {
             seal(&rows.replace("620.73.04", "620.73.05")),
             seal(&rows.replace("620.85.02", "620.*")),
         ] {
-            assert!(parse(&bad).is_err());
+            assert!(resolve(&bad, "620.70.06").is_err());
         }
     }
 }

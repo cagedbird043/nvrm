@@ -63,6 +63,9 @@ pub fn parse_unit(codec: u32, unit: &[u8]) -> VResult<HdrStaticMetadata> {
         CODEC_H264 | CODEC_HEVC => {
             for nal in annexb_nals(unit) {
                 let (is_sei, escaped) = if codec == CODEC_HEVC {
+                    if nal.len() < 2 {
+                        return bitstream("truncated HEVC NAL header");
+                    }
                     let t = (nal[0] >> 1) & 0x3f;
                     (nal.len() > 2 && (t == 39 || t == 40), &nal[2..])
                 } else {
@@ -430,6 +433,16 @@ mod tests {
         );
         let trunc = hevc_sei(&[(144, vec![0, 1])]);
         assert!(parse_unit(CODEC_HEVC, &trunc).is_err());
+    }
+
+    #[test]
+    fn hevc_truncated_nal_header_is_a_bitstream_error() {
+        for unit in [&[0, 0, 1, 0x4e][..], &[0, 0, 0, 1, 0x02]] {
+            assert!(matches!(
+                parse_unit(CODEC_HEVC, unit),
+                Err(VideoError::Bitstream(_))
+            ));
+        }
     }
 
     fn obu(kind: u32, payload: &[u8]) -> Vec<u8> {

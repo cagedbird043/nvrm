@@ -497,7 +497,18 @@ impl Device {
         contiguous: bool,
         system: bool,
     ) -> Result<Rc<Memory>> {
-        self.allocate_placed(requested_size, alignment, contiguous, system, false, None)
+        self.allocate_placed(requested_size, alignment, contiguous, system, AllocationLayout::Plain)
+    }
+
+    /// Vulkan can map the planes of a single PRIME object independently. With
+    /// default (possibly 2 MiB) physical pages on Ada, a plane mapping at a
+    /// 2 MiB VA boundary can fail for a 64 KiB-aligned subrange. Request BIG
+    /// pages explicitly for aligned video output, without enabling compression.
+    pub(crate) fn allocate_prime_output(self: &Rc<Self>, size: usize) -> Result<Rc<Memory>> {
+        if !size.is_multiple_of(BIG_PAGE) {
+            return self.allocate_vram(size);
+        }
+        self.allocate_placed(size, BIG_PAGE, false, false, AllocationLayout::PrimeOutput)
     }
     /// Memory that holds one block-linear (DRM modifier) image, uncompressed,
     /// with the image's PTE kind recorded on the physical allocation: NVOS32
@@ -537,7 +548,7 @@ impl Device {
                 self.generic_kind()?
             )));
         }
-        self.allocate_placed(requested_size, alignment, false, system, false, Some(kind))
+        self.allocate_placed(requested_size, alignment, false, system, AllocationLayout::BlockLinear(kind))
     }
     /// Device-local memory that is never CPU-mapped or exported. Matches the
     /// stock 615 request (attr 0x01002000 /
@@ -559,8 +570,7 @@ impl Device {
             alignment.max(BIG_PAGE),
             false,
             false,
-            true,
-            None,
+            AllocationLayout::Compressible,
         )
     }
     /// One GPU-internal pool block (see [`pool_block`]): 2 MiB of device
@@ -630,8 +640,7 @@ impl Device {
         alignment: usize,
         contiguous: bool,
         system: bool,
-        compressible: bool,
-        block_linear_kind: Option<u32>,
+        layout: AllocationLayout,
     ) -> Result<Rc<Memory>> {
         if alignment < 4096 || !alignment.is_power_of_two() {
             return Err(Error::Contract("invalid RM memory alignment".into()));
@@ -643,6 +652,12 @@ impl Device {
             .map_err(|e| Error::Io("round RM allocation to CPU pages", e))?;
         let alignment = alignment.max(self.client.cpu_page_size);
         let generic_kind = self.generic_kind()?;
+        let compressible = matches!(layout, AllocationLayout::Compressible);
+        let prime = matches!(layout, AllocationLayout::PrimeOutput);
+        let block_linear_kind = match layout {
+            AllocationLayout::BlockLinear(kind) => Some(kind),
+            _ => None,
+        };
         let (attr, attr2, format) = if compressible {
             (
                 compressible_attr(size),
@@ -653,6 +668,7 @@ impl Device {
             (
                 ((if contiguous { 2 } else { 3 }) << 27)
                     | if system { (1 << 25) | (1 << 29) } else { 0 }
+                    | if prime { 2 << 23 } else { 0 } // NVOS32_ATTR_PAGE_SIZE_BIG
                     // FORMAT BLOCK_LINEAR (17:16 = 2); COMPR stays NONE.
                     | if block_linear_kind.is_some() { 2 << 16 } else { 0 },
                 ((if system { 2 } else { 1 }) << 2) | 1, // SYS: GPU uncached; VRAM: GPU cached. ZBC_PREFER_NO_ZBC.
@@ -678,6 +694,13 @@ impl Device {
             if system { 0x3e } else { 0x40 },
             &mut parameters,
         )?;
+        if prime && (parameters.attr >> 23) & 3 != 2 {
+            let status = self.client.free(self.handle, handle);
+            return Err(Error::Contract(format!(
+                "RM granted PRIME output attr {:#010x}, expected 64 KiB pages, free: {status:?}",
+                parameters.attr
+            )));
+        }
         if let Some(kind) = block_linear_kind {
             // NVOS32 returns the granted PTE kind in `format` and the granted
             // attributes in `attr` (public nvos.h).
@@ -716,7 +739,7 @@ impl Device {
             charge_bar: !system,
             _mapping_owner: None,
             compressed: compressible && compression_granted(parameters.attr),
-            pages: if compressible {
+            pages: if compressible || prime {
                 PhysicalPages::Big64K
             } else {
                 PhysicalPages::Small4K
@@ -724,14 +747,20 @@ impl Device {
         }))
     }
 }
-/// RM big page size used for compressible memory and big-page mappings.
+enum AllocationLayout {
+    Plain,
+    BlockLinear(u32),
+    Compressible,
+    PrimeOutput,
+}
+/// RM big page size used for compressible memory, PRIME output and big-page mappings.
 pub(crate) const BIG_PAGE: usize = 1 << 16;
 /// Page size of a physical allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PhysicalPages {
     /// RM's default (4 KiB) pages.
     Small4K,
-    /// 64 KiB big pages (compressible device-local memory).
+    /// 64 KiB big pages (compressible device-local memory or aligned PRIME output).
     Big64K,
     /// 2 MiB huge pages, physically contiguous (a GPU-internal pool block).
     Huge2M,

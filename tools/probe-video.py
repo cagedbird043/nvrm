@@ -3,7 +3,7 @@
 Reads only prefetched upstream git blobs. No GPU or C executable is run.
 NVDEC classes (NVxxB0_VIDEO_DECODER) take NV_BSP_ALLOCATION_PARAMETERS
 (= NV_NVDEC_ALLOCATION_PARAMETERS, nvos.h); kernel_nvdec_engdesc.c rejects a
-missing payload or a size mismatch. Channels/TSGs select NV2080_ENGINE_TYPE_NVDEC0.
+missing payload or a size mismatch. Channels/TSGs select the corresponding physical runlist.
 NV0080_CTRL_CMD_BSP_GET_CAPS_V2 (ctrl0080bsp.h) is the per-NVDEC-instance caps table stock
 libnvcuvid reads at device init (615.71.09 ELF 0x4fc88); 610+ moved it to
 ctrl0080nvdec.h (NVDEC_* names, BSP_* kept as aliases), so the header is whichever the tag has.
@@ -102,6 +102,12 @@ _Static_assert(NV2080_CTRL_CMD_GPU_GET_ENGINES == 0x20800123, "engine query");
 _Static_assert(sizeof(Engines) == sizeof(Classes) && _Alignof(Engines) == _Alignof(Classes), "list ABI");
 #define SAME_FIELD(a,b) (offsetof(Engines,a) == offsetof(Classes,b) && sizeof(((Engines*)0)->a) == sizeof(((Classes*)0)->b))
 _Static_assert(SAME_FIELD(engineCount,numClasses) && SAME_FIELD(engineList,classList), "list fields");
+_Static_assert(NV2080_ENGINE_TYPE_LAST <= 128, "engine query capacity");
+_Static_assert(NV2080_ENGINE_TYPE_NVDEC_SIZE == 8 &&
+               NV2080_ENGINE_TYPE_NVDEC0 == 0x13 && NV2080_ENGINE_TYPE_NVDEC1 == 0x14 &&
+               NV2080_ENGINE_TYPE_NVDEC2 == 0x15 && NV2080_ENGINE_TYPE_NVDEC3 == 0x16 &&
+               NV2080_ENGINE_TYPE_NVDEC4 == 0x17 && NV2080_ENGINE_TYPE_NVDEC5 == 0x18 &&
+               NV2080_ENGINE_TYPE_NVDEC6 == 0x19 && NV2080_ENGINE_TYPE_NVDEC7 == 0x1a, "NVDEC types");
 _Static_assert(NV2080_ENGINE_TYPE_NVENC0 == 0x1b && NV2080_ENGINE_TYPE_NVENC1 == 0x1c &&
                NV2080_ENGINE_TYPE_NVENC2 == 0x1d, "NVENC types");
 #ifdef NV2080_ENGINE_TYPE_NVENC3

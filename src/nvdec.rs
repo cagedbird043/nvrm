@@ -8,8 +8,8 @@
 //!   channel_descendant.c:243 (engine-object alloc binds the runlist),
 //!   kernel_nvdec_engdesc.c:66-100 (NV_BSP_ALLOCATION_PARAMETERS mandatory,
 //!   size checked, engineInstance selects NVDEC n), nvos.h:2942
-//!   (NV_NVDEC_ALLOCATION_PARAMETERS), cl2080_notification.h:305
-//!   (NV2080_ENGINE_TYPE_NVDEC0 = BSP = 0x13).
+//!   (NV_NVDEC_ALLOCATION_PARAMETERS), cl2080_notification.h:305-313
+//!   (NV2080_ENGINE_TYPE_NVDEC0..7).
 //! - Method stream + buffer geometry: tinygrad (MIT) runtime/ops_nv.py
 //!   NVEncDecQueue.encdec (:203-226) and NVDevice._ensure_has_vid_hw
 //!   (:697-711, Blackwell 0x4dc 2 MiB intra buffer); checkout 37132d7
@@ -38,7 +38,6 @@ use std::{rc::Rc, time::Duration, time::Instant};
 
 /// Public NVDEC classes, newest first (clc9b0.h, clcdb0.h, clcfb0.h).
 pub const DECODER_CLASSES: [u32; 4] = [0xcfb0, 0xcdb0, 0xc9b0, 0xc7b0];
-const NV2080_ENGINE_TYPE_NVDEC0: u32 = 0x13;
 
 const fn round_up(v: usize, a: usize) -> usize {
     v.div_ceil(a) * a
@@ -95,7 +94,7 @@ fn alloc_zeroed(
     Ok((memory, va))
 }
 
-/// An NVDEC channel on our own VA space: TSG on the NVDEC0 runlist, SYNC
+/// An NVDEC channel on our own VA space: TSG on the selected runlist, SYNC
 /// context share, 0xC96F GPFIFO and the decoder class object. Frames are
 /// submitted one at a time and waited on with a host semaphore release.
 pub struct VideoChannel {
@@ -121,11 +120,30 @@ const ENTRIES: usize = 1024;
 
 impl VideoChannel {
     pub fn new(device: &Rc<Device>) -> Result<Self> {
+        Self::for_codec(device, None)
+    }
+
+    fn for_codec(device: &Rc<Device>, codec: Option<u32>) -> Result<Self> {
         let classes = device.classes()?;
         let decoder_class = DECODER_CLASSES
             .into_iter()
             .find(|c| classes.contains(c))
             .ok_or_else(|| Error::Contract("no NVDEC class exposed by RM".into()))?;
+        let mut selected = None;
+        for instance in device.video_engines()?.nvdec {
+            if let Some(codec) = codec {
+                let p = crate::video::BspCapsV2::query(device, instance)?;
+                let caps = crate::video::NvdecEngineCaps::from_caps_table(p.caps_tbl, decoder_class);
+                if !caps.decodes(codec) {
+                    continue;
+                }
+            }
+            selected = Some(instance);
+            break;
+        }
+        let engine_instance = selected
+            .ok_or_else(|| Error::Contract("no suitable NVDEC instance exposed by RM".into()))?;
+        let engine = device.nvdec_type(engine_instance)?;
         if !classes.contains(&0xc96f) {
             return Err(Error::Contract(
                 "spike assumes Blackwell host class 0xc96f".into(),
@@ -145,11 +163,11 @@ impl VideoChannel {
         for i in 0..65536 / 4 {
             ring.write_u32(i * 4, 0)?;
         }
-        // TSG on the NVDEC0 runlist; kernel_channel.c requires channel engine ==
+        // TSG on the selected runlist; kernel_channel.c requires channel engine ==
         // TSG engine and takes the VA space from the context share.
         let mut group_params = crate::abi::ChannelGroup {
             vaspace: space.vaspace.handle,
-            engine: NV2080_ENGINE_TYPE_NVDEC0,
+            engine,
             ..Default::default()
         };
         let group = Object::new(
@@ -177,7 +195,7 @@ impl VideoChannel {
             fifo_address: queue_va.address(),
             entries: ENTRIES as u32,
             context_share: context.handle,
-            engine: NV2080_ENGINE_TYPE_NVDEC0,
+            engine,
             ..Default::default()
         };
         channel_params.userd_memory[0] = queue_memory.handle;
@@ -189,12 +207,9 @@ impl VideoChannel {
             &mut channel_params,
             vec![Rc::clone(&group), Rc::clone(&context)],
         )?;
-        device.client.compat.require_constant(
-            "NV2080_ENGINE_TYPE_NVDEC0",
-            NV2080_ENGINE_TYPE_NVDEC0 as u64,
-        )?;
         let mut decoder_params = crate::abi::VideoDecoder {
             size: std::mem::size_of::<crate::abi::VideoDecoder>() as u32,
+            engine_instance,
             ..Default::default()
         };
         let decoder = Object::new(
@@ -311,7 +326,7 @@ impl Drop for VideoChannel {
 /// Decode `stream` frame by frame (one submission per frame). Returns the
 /// raw output surfaces.
 pub fn decode_hevc(device: &Rc<Device>, stream: &HevcStream) -> Result<DecodeReport> {
-    let mut ch = VideoChannel::new(device)?;
+    let mut ch = VideoChannel::for_codec(device, Some(crate::video::CODEC_HEVC))?;
     let decoder_class = ch.decoder_class;
 
     // Geometry (tinygrad ops_nv.py _ensure_has_vid_hw / encdec).
@@ -541,7 +556,7 @@ pub fn vp9_pic(
 pub fn decode_vp9(device: &Rc<Device>, packets: &[&[u8]]) -> Result<Vp9Report> {
     use crate::nvdec_drv::{Pod, Vp9EntropyCounts};
     use crate::vp9::{split_superframe, tile_sizes, Vp9State};
-    let mut ch = VideoChannel::new(device)?;
+    let mut ch = VideoChannel::for_codec(device, Some(crate::video::CODEC_VP9))?;
     let decoder_class = ch.decoder_class;
     let max_packet = packets.iter().map(|p| p.len()).max().unwrap_or(0);
     let (bits_mem, bits) = ch.buffer(round_up(max_packet + 4096, 1 << 16))?;

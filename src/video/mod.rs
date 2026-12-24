@@ -538,6 +538,14 @@ pub struct BspCapsV2 {
     pub instance_id: u32,
 }
 
+impl BspCapsV2 {
+    pub(crate) fn query(device: &rm::Device, instance_id: u32) -> rm::Result<Self> {
+        let mut p = Self { instance_id, ..Default::default() };
+        device.client.control(device.handle, 0x801c02, &mut p)?;
+        Ok(p)
+    }
+}
+
 /// What stock does with one NVDEC engine's BSP capsTbl (ELF 0x4fd02; read by the per-engine predicates 0x2c360 / 0x2c470). The bits are reported by GSP per engine at
 /// runtime, they are not a property of the NVDEC class; the class only decides whether capsTbl[3] counts
 /// (C9B0 and newer). Unmeasured bit meanings beyond that use are not assumed.
@@ -595,8 +603,7 @@ impl NvdecEngineCaps {
 /// Static capabilities per codec and NVDEC class, as stock's decoder-caps query decides them (ELF
 /// 0x2c520) intersected with what this library implements (8-bit H.264
 /// 4:2:0 up to 4096², HEVC Main/Main 10, VP9 profiles 0/2, AV1 Main 8/10-bit). `engine` is the BSP caps of
-/// the engine sessions submit to (NVDEC0): stock asks whether *any* present engine qualifies (0x2c420,
-/// 0x2c470); this library drives NVDEC0 only, so it asks that engine.
+/// one physical engine. [`VideoDevice::caps`] picks the best present engine for this codec.
 pub fn caps(codec: u32, class: u32, engine: &NvdecEngineCaps) -> NvVideoCaps {
     let g = NvdecGen::of(class);
     let mut c = NvVideoCaps {
@@ -706,16 +713,18 @@ pub struct NvVideoDeviceInfo {
     pub name: [u8; 64],
 }
 
-/// The device handle: PCI identity + NVDEC class only. Sessions open their
+/// The device handle: PCI identity, class and per-instance BSP caps. Sessions open their
 /// own RM client so that a session can live on any thread (RM objects are
 /// thread-confined `Rc`s).
 #[derive(Clone, Debug)]
 pub struct VideoDevice {
     pub pci: [u32; 4],
     pub info: NvVideoDeviceInfo,
-    /// BSP caps of NVDEC0, the engine sessions submit to, and the raw capsTbl they were read from.
+    /// First available engine (ordinal zero), not necessarily physical NVDEC0.
+    pub engine0_instance: Option<u32>,
     pub engine0: NvdecEngineCaps,
     pub engine0_caps_tbl: [u8; 8],
+    other_engines: Vec<(u32, NvdecEngineCaps)>,
 }
 
 fn pci_string(p: [u32; 4]) -> String {
@@ -780,44 +789,72 @@ impl VideoDevice {
         device
             .client
             .control(device.subdevice, 0x20801701, &mut arch)?;
-        // Stock reads every present engine's caps at device init and fails the device when the control
-        // fails (gens.rs `engine_records_4fc88`, ELF 0x4fc88); sessions here use NVDEC0 only.
-        let mut p = BspCapsV2::default();
-        let engine0 = if nvdec_class != 0 {
-            device
-                .client
-                .control(device.handle, 0x801c02, &mut p)
-                .map_err(|e| {
-                    VideoError::Unsupported(format!(
-                        "NV0080_CTRL_CMD_BSP_GET_CAPS_V2 (NVDEC0) failed: {e}"
-                    ))
-                })?;
-            NvdecEngineCaps::from_caps_table(p.caps_tbl, nvdec_class)
+        let instances = if nvdec_class == 0 {
+            Vec::new()
         } else {
-            NvdecEngineCaps::default()
+            device.video_engines()?.nvdec
         };
+        let info = NvVideoDeviceInfo {
+            abi_version: ABI_VERSION,
+            pci_vendor: 0x10de,
+            pci_device: u32::from(card_device),
+            chipset: arch[0] | arch[1],
+            nvdec_class,
+            nvdec_engines: instances.len() as u32,
+            name,
+        };
+        Self::with_engines(pci, info, &instances, |instance| {
+            BspCapsV2::query(&device, instance).map(|p| p.caps_tbl).map_err(|e| {
+                VideoError::Unsupported(format!(
+                    "NV0080_CTRL_CMD_BSP_GET_CAPS_V2 (NVDEC{instance}) failed: {e}"
+                ))
+            })
+        })
+    }
+
+    // Like stock (engine_records_4fc88), require a successful BSP query for
+    // every present instance. Never infer capabilities from a missing table.
+    fn with_engines(
+        pci: [u32; 4],
+        info: NvVideoDeviceInfo,
+        instances: &[u32],
+        mut query: impl FnMut(u32) -> VResult<[u8; 8]>,
+    ) -> VResult<Self> {
+        let mut engines = instances.iter().copied();
+        let engine0_instance = engines.next();
+        let table = engine0_instance.map(&mut query).transpose()?;
+        let parse = |t| NvdecEngineCaps::from_caps_table(t, info.nvdec_class);
+        let mut other_engines = Vec::with_capacity(engines.len());
+        for instance in engines {
+            other_engines.push((instance, parse(query(instance)?)));
+        }
         Ok(Self {
             pci,
-            engine0,
-            engine0_caps_tbl: p.caps_tbl,
-            info: NvVideoDeviceInfo {
-                abi_version: ABI_VERSION,
-                pci_vendor: 0x10de,
-                pci_device: u32::from(card_device),
-                chipset: arch[0] | arch[1],
-                nvdec_class,
-                // Sessions drive NVDEC0 only (the stock 0x13/0x16 alternation is
-                // optional).
-                nvdec_engines: u32::from(nvdec_class != 0),
-                name,
-            },
+            info,
+            engine0_instance,
+            engine0: table.map(parse).unwrap_or_default(),
+            engine0_caps_tbl: table.unwrap_or_default(),
+            other_engines,
         })
+    }
+
+    // Only VP9 has a per-instance bit-depth gate. Prefer its widest mask for
+    // capability queries; for sessions prefer the first engine that fits.
+    // Keep the best non-matching record so the normal caps checks explain a refusal.
+    fn decoder(&self, codec: u32, depth: Option<u32>) -> Option<(u32, NvdecEngineCaps)> {
+        let high = codec == CODEC_VP9 && depth != Some(8);
+        self.engine0_instance.into_iter().map(|id| (id, self.engine0))
+            .chain(self.other_engines.iter().copied())
+            .min_by_key(|(_, e)| (!e.decodes(codec), high && !e.vp9_high_bit_depth))
     }
     pub fn caps(&self, codec: u32) -> VResult<NvVideoCaps> {
         if !(CODEC_H264..=CODEC_AV1).contains(&codec) {
             return Err(VideoError::Invalid(format!("unknown codec {codec}")));
         }
-        Ok(caps(codec, self.info.nvdec_class, &self.engine0))
+        Ok(match self.decoder(codec, None) {
+            Some((_, engine)) => caps(codec, self.info.nvdec_class, &engine),
+            None => NvVideoCaps { codec, ..Default::default() },
+        })
     }
 }
 
@@ -902,14 +939,14 @@ mod tests {
         assert_eq!((w(8), w(10)), (0x48000, 0x190000));
     }
 
-    /// Live: NVDEC0's BSP capsTbl on this host and what it enables (`cargo test -- --ignored engine0`).
+    /// Live: first available NVDEC's BSP capsTbl (`cargo test -- --ignored engine0`).
     #[test]
     #[ignore = "needs an NVIDIA GPU"]
     fn engine0_bsp_caps_live() {
         let d = VideoDevice::open().unwrap();
         println!(
-            "class {:#x} capsTbl {:02x?} -> {:?}",
-            d.info.nvdec_class, d.engine0_caps_tbl, d.engine0
+            "class {:#x} instance {:?} capsTbl {:02x?} -> {:?}",
+            d.info.nvdec_class, d.engine0_instance, d.engine0_caps_tbl, d.engine0
         );
     }
 

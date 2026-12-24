@@ -376,6 +376,42 @@ fn relocation_form() {
     assert_eq!(w, [0x6002_8101, 0x1234_5678, 0]);
 }
 
+#[test]
+fn sparse_decoders_match_caps_and_session_depth() {
+    use super::{NvVideoDeviceInfo, VideoDevice};
+    let info = NvVideoDeviceInfo {
+        abi_version: super::ABI_VERSION,
+        pci_vendor: 0x10de,
+        pci_device: 0,
+        chipset: 0,
+        nvdec_class: 0xc9b0,
+        nvdec_engines: 2,
+        name: [0; 64],
+    };
+    let dev = VideoDevice::with_engines([0; 4], info, &[3, 7], |id| Ok(match id {
+        3 => [1, 0, 1, 1, 0, 0, 0, 0], // HEVC, 8-bit VP9
+        7 => [1, 1, 0, 1, 0x10, 0, 0, 0], // H.264, high-bit-depth VP9
+        _ => panic!("unexpected BSP instance {id}"),
+    })).unwrap();
+    assert_eq!(dev.caps(CODEC_H264).unwrap().supported, 1);
+    assert_eq!(dev.decoder(CODEC_H264, Some(8)).unwrap().0, 7);
+    assert_eq!(dev.decoder(CODEC_HEVC, Some(10)).unwrap().0, 3);
+    assert_eq!(dev.caps(CODEC_AV1).unwrap().supported, 0);
+    assert_eq!(dev.caps(CODEC_VP9).unwrap().bit_depth_mask, 1 << 8 | 1 << 10);
+    assert_eq!(dev.decoder(CODEC_VP9, Some(8)).unwrap().0, 3);
+    for depth in [10, 12] {
+        let (instance, caps) = dev.decoder(CODEC_VP9, Some(depth)).unwrap();
+        assert_eq!(instance, 7);
+        assert_ne!(super::external_caps(CODEC_VP9, info.nvdec_class, &caps).bit_depth_mask & (1 << depth), 0);
+    }
+
+    let empty = VideoDevice::with_engines(
+        [0; 4], NvVideoDeviceInfo { nvdec_engines: 0, ..info }, &[], |_| unreachable!(),
+    ).unwrap();
+    assert_eq!(empty.caps(CODEC_H264).unwrap().supported, 0);
+    assert!(empty.decoder(CODEC_HEVC, Some(8)).is_none());
+}
+
 /// Session-level capabilities per class as stock's caps query (gens.rs `decoder_caps_2c520`), with the
 /// verification opt-in off.
 #[test]

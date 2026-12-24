@@ -351,19 +351,21 @@ impl Session {
         if class == 0 {
             return Err(VideoError::Unsupported("GPU exposes no NVDEC class".into()));
         }
+        let (instance, engine) = dev.decoder(info.codec, Some(info.bit_depth))
+            .ok_or_else(|| VideoError::Unsupported("RM exposes no NVDEC engine".into()))?;
         let bitstream_input = custom.is_none();
         let caps = if bitstream_input {
-            super::caps(info.codec, class, &dev.engine0)
+            super::caps(info.codec, class, &engine)
         } else {
-            super::external_caps(info.codec, class, &dev.engine0)
+            super::external_caps(info.codec, class, &engine)
         };
         if caps.supported == 0 {
             let why = if let Some(gap) = super::class_gap(info.codec, class) {
                 gap.to_string()
             } else if !NvdecGen::of(class).turing_plus() {
                 "stock NVDEC does not decode it on this class".to_string()
-            } else if !dev.engine0.decodes(info.codec) {
-                "NVDEC0's BSP caps (NV0080_CTRL_CMD_BSP_GET_CAPS_V2) disable this codec, as stock reads them"
+            } else if !engine.decodes(info.codec) {
+                "no available NVDEC instance enables this codec in NV0080_CTRL_CMD_BSP_GET_CAPS_V2"
                     .to_string()
             } else if info.codec == super::CODEC_AV1 && !NvdecGen::of(class).ga10x_plus() {
                 "NVDEC AV1 needs GA10x or newer (stock: Turing, GA100 and Hopper have none)"
@@ -398,8 +400,8 @@ impl Session {
             )));
         }
         if let Some(why) = bit_depth_refusal(info.codec, info.bit_depth, caps.bit_depth_mask) {
-            let hint = if info.codec == super::CODEC_VP9 && !dev.engine0.vp9_high_bit_depth {
-                ": NVDEC0's BSP caps report no high-bit-depth VP9 (capsTbl[4] bit 4), as stock reads them"
+            let hint = if info.codec == super::CODEC_VP9 && !engine.vp9_high_bit_depth {
+                ": no available NVDEC reports high-bit-depth VP9 (capsTbl[4] bit 4)"
             } else {
                 ""
             };
@@ -449,7 +451,7 @@ impl Session {
         let (device, _) = open_rm(Some(dev.pci))?;
         let drm = open_render_node(dev.pci)?;
         let space = AddressSpace::new(&device)?;
-        let nvdec = EngineChannel::decode(&device, &space, class)?;
+        let nvdec = EngineChannel::decode_on(&device, &space, class, instance)?;
         let copy = CopyEngine::new(&device, &space)?;
         let mut side = Vec::new();
         codec.allocate(

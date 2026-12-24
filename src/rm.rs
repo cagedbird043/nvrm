@@ -423,6 +423,34 @@ impl Drop for Client {
     }
 }
 
+// cl2080_notification.h: NVENC3 does not follow NVENC2.
+const NVDEC_TYPES: [u32; 8] = [0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a];
+const NVENC_TYPES: [u32; 4] = [0x1b, 0x1c, 0x1d, 0x3f];
+
+/// Sorted physical instance IDs reported by RM, not runlist engine types.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VideoEngines {
+    pub nvdec: Vec<u32>,
+    pub nvenc: Vec<u32>,
+}
+
+impl VideoEngines {
+    fn from_types(types: &[u32]) -> Self {
+        let instances = |known: &[u32]| {
+            known.iter().enumerate()
+                .filter(|(_, ty)| types.contains(ty))
+                .map(|(instance, _)| instance as u32)
+                .collect()
+        };
+        Self { nvdec: instances(&NVDEC_TYPES), nvenc: instances(&NVENC_TYPES) }
+    }
+
+    pub(crate) fn nvenc_binding(&self, ordinal: usize) -> Option<(u32, u32)> {
+        let &instance = self.nvenc.get(ordinal)?;
+        Some((*NVENC_TYPES.get(instance as usize)?, instance))
+    }
+}
+
 pub struct Device {
     pub(crate) client: Rc<Client>,
     pub(crate) handle: u32,
@@ -437,6 +465,27 @@ pub struct Device {
     cpu_map_failed: Cell<bool>,
 }
 impl Device {
+    pub fn video_engines(&self) -> Result<VideoEngines> {
+        // GET_ENGINES checks the supplied capacity. probe-video.py checks
+        // both its layout against GET_CLASSLIST and the engine type bounds.
+        let mut types = [0u32; 128];
+        let mut query = abi::ClassList {
+            count: types.len() as u32,
+            classes: types.as_mut_ptr() as u64,
+            ..Default::default()
+        };
+        self.client.control(self.subdevice, 0x20800123, &mut query)?;
+        let list = types.get(..query.count as usize)
+            .ok_or_else(|| Error::DeviceLost("invalid RM engine count".into()))?;
+        Ok(VideoEngines::from_types(list))
+    }
+
+    pub(crate) fn nvdec_type(&self, instance: u32) -> Result<u32> {
+        self.client.compat.require_constant("NV2080_ENGINE_TYPE_NVDEC0", NVDEC_TYPES[0] as u64)?;
+        NVDEC_TYPES.get(instance as usize).copied()
+            .ok_or_else(|| Error::Contract(format!("invalid NVDEC instance {instance}")))
+    }
+
     pub(crate) fn cpu_mapping_failed(&self) -> bool {
         self.cpu_map_failed.get()
     }
@@ -1540,6 +1589,22 @@ pub(crate) fn select_accessible_card(
 mod select_tests {
     use super::*;
     use std::io::{Error as IoError, ErrorKind};
+
+    #[test]
+    fn sparse_video_instances_are_physical_sorted_and_unique() {
+        let engines = VideoEngines::from_types(&[0x3f, 0x1a, 0x1d, 0x16, 0x1d, 0x16, 0x1e]);
+        assert_eq!(engines.nvdec, [3, 7]);
+        assert_eq!(engines.nvenc, [2, 3]);
+        assert_eq!(engines.nvenc_binding(0), Some((0x1d, 2)));
+        assert_eq!(engines.nvenc_binding(1), Some((0x3f, 3)));
+        assert_eq!(engines.nvenc_binding(2), None);
+        let engines = VideoEngines::from_types(&[0x1c]);
+        assert!(engines.nvdec.is_empty());
+        assert_eq!(engines.nvenc_binding(0), Some((0x1c, 1)));
+        assert_eq!(VideoEngines::from_types(&[0x13, 0x1e]).nvenc_binding(0), None);
+        assert_eq!(VideoEngines::from_types(&[0x12, 0x1e, 0x40]), VideoEngines::default());
+    }
+
     fn card(bus: u8, minor: u32) -> abi::Card {
         abi::Card {
             valid: 1,

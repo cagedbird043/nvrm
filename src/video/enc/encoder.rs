@@ -55,6 +55,8 @@ pub struct EncConfig {
     pub bitrate: i32,
     pub max_bitrate: i32,
     pub vbv_bits: i32,
+    /// Decoder CPB occupancy in bits at stream start. None starts half full.
+    pub initial_cpb_bits: Option<u32>,
     pub fps: i32,
     pub slices: i32,
     pub spin: bool,
@@ -286,6 +288,18 @@ fn validate_idr_picture(picture: Option<PackedPicture>, idr: bool) -> Result<(),
     Ok(())
 }
 
+fn initial_cpb_fullness(capacity: i32, initial: Option<u32>) -> Result<i32, EncError> {
+    match initial {
+        None => Ok(capacity.saturating_mul(8)),
+        Some(bits) if (0..=i32::MAX / 16).contains(&capacity) && bits <= capacity as u32 => {
+            // A full decoder CPB gives the encoder the entire budget. NVENC
+            // tracks the complementary backlog in signed 28.4 fixed point.
+            Ok((capacity - bits as i32) * 16)
+        }
+        Some(_) => Err(EncError::InvalidConfig { field: "initial CPB fullness" }),
+    }
+}
+
 fn rescale_cpb_fullness(fullness: i32, previous: u32, next: u32) -> i32 {
     if previous == next { return fullness; }
     // Preserve the accumulated occupancy ratio when changing capacity. Starting
@@ -337,6 +351,10 @@ impl Encoder {
             c.qp_p = 0;
             c.rc_mode = 0;
         }
+        if c.vbv_bits == 0 {
+            c.vbv_bits = c.bitrate;
+        }
+        let cpb_start = initial_cpb_fullness(c.vbv_bits, c.initial_cpb_bits)?;
         let mut rm = NvVencDevice::open_on(pci).map_err(|source|EncError::DeviceOpen {source})?;
         let class = rm
             .classes
@@ -425,9 +443,6 @@ impl Encoder {
         c.depth = c.depth.clamp(1, 3);
         if c.fps == 0 {
             c.fps = 60;
-        }
-        if c.vbv_bits == 0 {
-            c.vbv_bits = c.bitrate;
         }
         if c.max_bitrate == 0 {
             c.max_bitrate = c.bitrate;
@@ -518,7 +533,7 @@ impl Encoder {
                 ps.np = np << 4;
                 ps.nb = (c.idr_period - 1 - np) << 4;
             }
-            ps.nal_cpb_fullness = (0.5 * c.vbv_bits as f64 * 16.0) as i32;
+            ps.nal_cpb_fullness = cpb_start;
             ps.vcl_cpb_fullness = ps.nal_cpb_fullness;
         }
         let chan = EngineChannel::encode(&rm.device, &rm.space, class, cfg.engine as usize)
@@ -2418,6 +2433,17 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_cpb_occupancy_is_complementary_to_encoder_backlog() {
+        assert_eq!(initial_cpb_fullness(8_000_000, Some(6_000_000)).unwrap(), 32_000_000);
+        assert_eq!(initial_cpb_fullness(5, None).unwrap(), 40);
+        assert_eq!(initial_cpb_fullness(5, Some(0)).unwrap(), 80);
+        assert_eq!(initial_cpb_fullness(5, Some(5)).unwrap(), 0);
+        assert_eq!(initial_cpb_fullness(i32::MAX / 16, Some(0)).unwrap(), i32::MAX - 15);
+        assert!(initial_cpb_fullness(5, Some(6)).is_err());
+        assert!(initial_cpb_fullness(i32::MAX / 16 + 1, Some(1)).is_err());
+    }
 
     #[test]
     fn invalid_engine_ordinals_fail_before_device_open() {

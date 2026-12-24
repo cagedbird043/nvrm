@@ -114,7 +114,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         i += 1;
     }
     if a.len() - i != 4 {
-        eprintln!("usage: nvenc_test [-hevc|-av1] [-cbr KBPS|-vbr KBPS] [-qp QP] [-gop N] [-fps F] [-profile 66|77|100] [-level IDC] W H in.nv12 out");
+        eprintln!("usage: nv-venc-test [-hevc|-av1] [-engine N] [-cbr KBPS|-vbr KBPS] [-qp QP] [-gop N] [-fps F] [-profile 66|77|100] [-level IDC] W H in.nv12 out");
+        eprintln!("  -engine N: zero-based ordinal among enabled NVENC instances (default: 0)");
         return Ok(2);
     }
     c.width = a[i].parse()?;

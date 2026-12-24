@@ -141,7 +141,8 @@ typedef struct NvVencOut {
 
 /* Synchronous create; copies cfg, owns a new independent RM device; never accepts
  * a decode device handle. On every failure *out=NULL. Failure returns TERMINAL.
- * Uses NVENC0, 8-bit 420, refs=1, depth=1, bframes=0, no AQ/two-pass/HDR.
+ * Uses the first enabled NVENC instance, 8-bit 420, refs=1, depth=1,
+ * bframes=0, no AQ/two-pass/HDR.
  * CQP defaults: H264/HEVC I=26 P=28, AV1 I=90 P=110. */
 int32_t nv_venc_sess_create(const NvVencSessCfg *cfg, NvVencSess **out);
 

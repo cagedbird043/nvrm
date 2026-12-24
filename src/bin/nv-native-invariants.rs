@@ -1,7 +1,8 @@
 //! vast.ai hardware-invariant probe (feature `diagnostics`).
-//! Emits exactly one JSON object on stdout; exit 0 = pass, 1 = fail.
-//!   versions        every exact release compiled in, with static predicates
+//! Emits one JSON value on stdout; exit 0 = pass, 1 = fail.
+//!   versions        compiled releases and validated external mappings
 //!   version VER     static facts for VER, or the exact refusal
+//! Both static commands accept --map FILE to validate an offline map.
 //!   caps            running driver: class list, SM ISA, capability selection,
 //!                   semaphore-surface layout/caps, BAR1 (card info fb_size)
 use nv_bionic_native::{capabilities, diagnostics, rm};
@@ -30,8 +31,14 @@ fn res(r: &Result<(), String>) -> String {
 }
 fn facts_json(f: &diagnostics::VersionFacts) -> String {
     format!(
-        "{{\"version\":{},\"client_abi\":{},\"semsurf_fences\":{},\"semsurf_bind\":{},\"kind_override\":{},\"external_memory\":{},\"identify_object\":{}}}",
-        esc(f.version),
+        "{{\"version\":{},\"abi_reference\":{},\"abi_source\":\"{}\",\"client_abi\":{},\"semsurf_fences\":{},\"semsurf_bind\":{},\"kind_override\":{},\"external_memory\":{},\"identify_object\":{}}}",
+        esc(&f.version),
+        esc(f.abi_reference),
+        if f.version == f.abi_reference {
+            "builtin"
+        } else {
+            "external"
+        },
         res(&f.client_abi),
         res(&f.semsurf_fences),
         f.semsurf_bind,
@@ -53,38 +60,40 @@ fn caps() -> (bool, String) {
         esc(libc),
         esc(arch)
     );
-    let version = match rm::runtime_version() {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                false,
-                format!(
-                    "{{{head},\"verdict\":\"fail\",\"stage\":\"read_version\",\"error\":{}}}",
-                    esc(&e.to_string())
-                ),
-            );
-        }
-    };
-    let statics = match diagnostics::version_facts(&version) {
-        Ok(f) => facts_json(&f),
-        Err(e) => format!("{{\"refused\":{}}}", esc(&e)),
-    };
-    let head = format!(
-        "{head},\"running_version\":{},\"static\":{statics}",
-        esc(&version)
-    );
     let client = match rm::Client::open() {
         Ok(c) => c,
         Err(e) => {
+            let version = match rm::runtime_version() {
+                Ok(v) => v,
+                Err(e) => {
+                    return (
+                        false,
+                        format!(
+                            "{{{head},\"verdict\":\"fail\",\"stage\":\"read_version\",\"error\":{}}}",
+                            esc(&e.to_string())
+                        ),
+                    );
+                }
+            };
+            let statics = match diagnostics::version_facts(&version, None) {
+                Ok(f) => facts_json(&f),
+                Err(e) => format!("{{\"refused\":{}}}", esc(&e.to_string())),
+            };
             return (
                 false,
                 format!(
-                    "{{{head},\"verdict\":\"fail\",\"stage\":\"client_open\",\"error\":{}}}",
+                    "{{{head},\"running_version\":{},\"static\":{statics},\"verdict\":\"fail\",\"stage\":\"client_open\",\"error\":{}}}",
+                    esc(&version),
                     esc(&e.to_string())
                 ),
             );
         }
     };
+    let head = format!(
+        "{head},\"running_version\":{},\"static\":{}",
+        esc(&client.version),
+        facts_json(&diagnostics::client_facts(&client))
+    );
     let cards = match client.cards() {
         Ok(c) => c,
         Err(e) => {
@@ -145,6 +154,15 @@ fn caps() -> (bool, String) {
                 fields.push(format!("\"error\":{}", esc(&format!("device: {e}"))));
             }
             Ok(device) => {
+                match device.video_engines() {
+                    Ok(v) => {
+                        fields.push(format!("\"nvdec\":{:?},\"nvenc\":{:?}", v.nvdec, v.nvenc))
+                    }
+                    Err(e) => {
+                        ok = false;
+                        fields.push(format!("\"video_engines_error\":{}", esc(&e.to_string())));
+                    }
+                }
                 let sm = device.sm_version();
                 let classes = device.classes();
                 match &sm {
@@ -242,29 +260,33 @@ fn caps() -> (bool, String) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (ok, text) = match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        ["versions"] => {
-            let all: Vec<String> = diagnostics::recognized_versions()
-                .iter()
-                .map(facts_json)
-                .collect();
-            (true, format!("[{}]", all.join(",\n")))
-        }
-        ["version", v] => match diagnostics::version_facts(v) {
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (command, map) = match args.as_slice() {
+        [cmd @ .., "--map", path] => (cmd, Some(std::path::Path::new(path))),
+        cmd => (cmd, None),
+    };
+    let (ok, text) = match command {
+        ["versions"] => match diagnostics::recognized_versions(map) {
+            Ok(versions) => {
+                let all: Vec<_> = versions.iter().map(facts_json).collect();
+                (true, format!("[{}]", all.join(",\n")))
+            }
+            Err(e) => (false, format!("{{\"refused\":{}}}", esc(&e.to_string()))),
+        },
+        ["version", v] => match diagnostics::version_facts(v, map) {
             Ok(f) => (true, facts_json(&f)),
             Err(e) => (
                 false,
-                format!("{{\"version\":{},\"refused\":{}}}", esc(v), esc(&e)),
+                format!(
+                    "{{\"version\":{},\"refused\":{}}}",
+                    esc(v),
+                    esc(&e.to_string())
+                ),
             ),
         },
-        ["caps"] => caps(),
+        ["caps"] if map.is_none() => caps(),
         _ => {
-            eprintln!("usage: nv-native-invariants versions | version VER | caps");
+            eprintln!("usage: nv-native-invariants versions [--map FILE] | version VER [--map FILE] | caps");
             std::process::exit(2);
         }
     };

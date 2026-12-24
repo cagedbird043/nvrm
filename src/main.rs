@@ -3,18 +3,34 @@ use nv_bionic_native::{
     rm::{Client, Error},
 };
 
+fn print_card(card: &abi::Card) {
+    println!(
+        "GPU {:04x}:{:02x}:{:02x}.{} vendor={:04x} device={:04x} minor={}",
+        card.pci.domain,
+        card.pci.bus,
+        card.pci.slot,
+        card.pci.function,
+        card.pci.vendor,
+        card.pci.device,
+        card.minor
+    );
+}
+
 fn run() -> Result<(), Error> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() > 1
-        || args
-            .first()
-            .is_some_and(|a| !["--abi", "--gpu-map", "--copy", "--compute"].contains(&a.as_str()))
+    let mut args = std::env::args().skip(1);
+    let arg = args.next();
+    let mode = arg.as_deref();
+    if args.next().is_some()
+        || !matches!(
+            mode,
+            None | Some("--abi" | "--info" | "--gpu-map" | "--copy" | "--compute")
+        )
     {
         return Err(Error::Contract(
-            "usage: nv-native-check [--abi|--gpu-map|--copy|--compute]".into(),
+            "usage: nv-native-check [--abi|--info|--gpu-map|--copy|--compute]\n  --info  Query driver ABI, GPUs and physical video engines without VRAM tests.".into(),
         ));
     }
-    if std::env::args().nth(1).as_deref() == Some("--abi") {
+    if mode == Some("--abi") {
         for (name, size) in abi::layouts() {
             println!("{name}\t{size}");
         }
@@ -30,22 +46,45 @@ fn run() -> Result<(), Error> {
             "host libc"
         }
     );
-    let card = client
-        .cards()?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::Contract("no NVIDIA card returned by RM".into()))?;
     println!(
-        "GPU {:04x}:{:02x}:{:02x}.{} vendor={:04x} device={:04x} RM-ID={:#x} minor={}",
-        card.pci.domain,
-        card.pci.bus,
-        card.pci.slot,
-        card.pci.function,
-        card.pci.vendor,
-        card.pci.device,
-        card.gpu_id,
-        card.minor
+        "ABI source={} reference={}",
+        if client.version == client.compat.version() {
+            "builtin"
+        } else {
+            "external"
+        },
+        client.compat.version()
     );
+    let cards = client.cards()?;
+    if cards.is_empty() {
+        return Err(Error::Contract("no NVIDIA card returned by RM".into()));
+    }
+    if mode == Some("--info") {
+        let mut failure = None;
+        for card in cards {
+            print_card(&card);
+            let pci = card.pci;
+            let path = format!(
+                "/proc/driver/nvidia/gpus/{:04x}:{:02x}:{:02x}.{:x}/information",
+                pci.domain, pci.bus, pci.slot, pci.function
+            );
+            if let Ok(info) = std::fs::read_to_string(path) {
+                if let Some(model) = info.lines().find_map(|s| s.strip_prefix("Model:")) {
+                    println!("  Model: {}", model.trim());
+                }
+            }
+            match client.device(card).and_then(|device| device.video_engines()) {
+                Ok(v) => println!("  NVDEC={:?} NVENC={:?}", v.nvdec, v.nvenc),
+                Err(e) => {
+                    eprintln!("  video engines unavailable: {e}");
+                    failure = Some(e);
+                }
+            }
+        }
+        return failure.map_or(Ok(()), Err);
+    }
+    let card = cards[0];
+    print_card(&card);
     let device = client.device(card)?;
     let classes = device.classes()?;
     println!(
@@ -53,7 +92,7 @@ fn run() -> Result<(), Error> {
         classes.len()
     );
     let memory = device.allocate_vram(65536)?;
-    if std::env::args().nth(1).as_deref() == Some("--gpu-map") {
+    if mode == Some("--gpu-map") {
         let space = nv_bionic_native::gpu::AddressSpace::new(&device)?;
         let gpu = space.map(&memory)?;
         println!(
@@ -61,11 +100,11 @@ fn run() -> Result<(), Error> {
             gpu.address()
         );
     }
-    if std::env::args().nth(1).as_deref() == Some("--copy") {
+    if mode == Some("--copy") {
         let words = nv_bionic_native::gpu::copy_check(&device)?;
         println!("GPU copy engine: {words} words copied correctly by hardware");
     }
-    if std::env::args().nth(1).as_deref() == Some("--compute") {
+    if mode == Some("--compute") {
         let words = nv_bionic_native::gpu::compute_check(&device)?;
         println!("GPU compute shader: {words} arithmetic results correct");
     }

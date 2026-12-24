@@ -2,7 +2,7 @@
 //! Both Android ABIs and the host hash the same width-independent C probe rows.
 use super::{data, Compat, Error, Profile, Result};
 use sha2::{Digest, Sha256};
-use std::{fmt::Write, fs::File, io::Read};
+use std::{fmt::Write, fs::File, io::Read, path::Path};
 
 const LIMIT: u64 = 65536;
 const HOST: &str = "/usr/share/nvrm/abi.map";
@@ -27,14 +27,17 @@ fn fingerprint(profile: &Profile) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn resolve(text: &str, requested: &str) -> std::result::Result<Compat, &'static str> {
+// A match is never sufficient: even records after it must validate.
+fn visit(text: &str, mut record: impl FnMut(&str, Compat)) -> std::result::Result<(), &'static str> {
+    if text.len() as u64 > LIMIT {
+        return Err("oversized NVIDIA ABI map");
+    }
     let (header, rows) = text.split_once('\n').ok_or("missing header")?;
     let digest = header.strip_prefix("NVRM-MAP-1 ").ok_or("unknown format")?;
     if rows.is_empty() || !rows.ends_with('\n') || digest != format!("{:x}", Sha256::digest(rows)) {
         return Err("incomplete map or SHA-256 mismatch");
     }
     let mut previous = None;
-    let mut selected = None;
     let mut verified = None;
     for row in rows.lines() {
         let mut words = row.split(' ');
@@ -66,28 +69,47 @@ fn resolve(text: &str, requested: &str) -> std::result::Result<Compat, &'static 
             verified = Some((base, expected));
         }
         previous = Some(version);
+        record(version, compiled);
+    }
+    Ok(())
+}
+
+fn resolve(text: &str, requested: &str) -> std::result::Result<Compat, &'static str> {
+    let mut selected = None;
+    visit(text, |version, compiled| {
         if version == requested {
             selected = Some(compiled);
         }
-    }
+    })?;
     selected.ok_or("no exact measured ABI; update nvrm-abi-data")
 }
 
-fn load() -> Result<String> {
+fn installed_path() -> &'static Path {
     // The release gate runs bionic binaries on the host, outside the guest root.
-    let path = if cfg!(target_os = "android") && std::path::Path::new("/vendor").exists() {
+    Path::new(if cfg!(target_os = "android") && Path::new("/vendor").exists() {
         "/vendor/etc/nvrm.map"
     } else {
         HOST
-    };
+    })
+}
+
+fn load(path: &Path) -> Result<String> {
     let mut text = String::new();
     File::open(path)
         .and_then(|f| f.take(LIMIT + 1).read_to_string(&mut text))
         .map_err(|e| Error::Io("read exact NVIDIA ABI map (install nvrm-abi-data)", e))?;
-    if text.len() as u64 > LIMIT {
-        return Err(Error::Contract("oversized NVIDIA ABI map".into()));
-    }
     Ok(text)
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn releases(path: Option<&Path>, record: impl FnMut(&str, Compat)) -> Result<()> {
+    let text = match load(path.unwrap_or_else(|| installed_path())) {
+        Err(Error::Io(_, e)) if path.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+        result => result?,
+    };
+    visit(&text, record).map_err(|why| Error::Contract(format!("NVIDIA ABI map: {why}")))
 }
 
 /// Client owns the actual module version; Compat identifies the compiled wire contract.
@@ -95,7 +117,7 @@ pub(crate) fn runtime(version: &str) -> Result<Compat> {
     if let Ok(builtin) = Compat::for_version(version) {
         return Ok(builtin);
     }
-    let text = load()?;
+    let text = load(installed_path())?;
     resolve(&text, version).map_err(|why| Error::Contract(format!("NVIDIA {version}: {why}")))
 }
 
@@ -109,19 +131,35 @@ mod tests {
     }
 
     #[test]
-    fn measured_releases_use_the_compiled_r620_layout() {
-        let base = Compat::for_version("620.73.04").unwrap();
-        for v in [
-            "620.70.06",
-            "620.70.10",
-            "620.85.02",
-            "621.73.03",
-            "621.73.04",
+    fn measured_releases_use_their_exact_compiled_layouts() {
+        for (version, reference) in [
+            ("580.196.11", "580.196.07"),
+            ("595.112.13", "595.112.07"),
+            ("620.70.06", "620.73.04"),
+            ("620.70.10", "620.73.04"),
+            ("620.85.02", "620.73.04"),
+            ("621.73.03", "620.73.04"),
+            ("621.73.04", "620.73.04"),
+            ("621.73.07", "620.73.04"),
         ] {
-            let compiled = resolve(MAP, v).unwrap();
-            assert_eq!(compiled.version(), base.version());
+            assert_eq!(resolve(MAP, version).unwrap().version(), reference);
         }
-        assert!(resolve(MAP, "620.85.03").is_err());
+    }
+
+    #[test]
+    fn exact_match_requires_a_complete_valid_map() {
+        let row = MAP.lines().find(|r| r.starts_with("620.70.06 ")).unwrap();
+        let map = seal(&format!("{row}\n"));
+        for unknown in ["620.70", "620.70.6", "620.70.07", "620.70.06 ", "620.*"] {
+            assert!(resolve(&map, unknown).is_err());
+        }
+        let damaged = seal(&format!("{row}\ninvalid\n"));
+        assert_eq!(resolve(&damaged, "620.70.06").unwrap_err(), "invalid record");
+        let oversized = seal(&format!("{row}\n{}\n", "x".repeat(LIMIT as usize)));
+        assert_eq!(
+            resolve(&oversized, "620.70.06").unwrap_err(),
+            "oversized NVIDIA ABI map"
+        );
     }
 
     #[test]

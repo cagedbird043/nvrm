@@ -5,7 +5,7 @@ use super::{
     tmpl_hevc::*,
 };
 use crate::video::{
-    channel::{EngineChannel, NV2080_ENGINE_TYPE_NVENC0},
+    channel::EngineChannel,
     venc::{NvVencDevice, NvVencMemory},
     VResult, VideoError,
 };
@@ -48,6 +48,7 @@ pub struct EncConfig {
     pub max_qp: Option<u8>,
     pub num_refs: i32,
     pub dpb_extra: i32,
+    /// Zero-based ordinal among enabled NVENC engines, in physical instance order.
     pub engine: i32,
     pub idr_period: i32,
     pub rc_mode: i32,
@@ -316,9 +317,8 @@ impl Encoder {
         Self::open_checked(cfg,pci).map_err(Into::into)
     }
     pub(crate) fn open_checked(cfg:&EncConfig,pci:Option<[u32;4]>)->Result<Self,EncError> {
-        // The host C core's rm_shim.c chan_create supports NVENC0 only.
-        if cfg.engine != 0 {
-            return Err(EncError::UnsupportedConfig {feature:"only NVENC0 is supported"});
+        if !(0..4).contains(&cfg.engine) {
+            return Err(EncError::InvalidConfig {field:"engine"});
         }
         if cfg.width <= 0 || cfg.height <= 0 {
             return Err(EncError::InvalidConfig {field:"dimensions"});
@@ -521,7 +521,7 @@ impl Encoder {
             ps.nal_cpb_fullness = (0.5 * c.vbv_bits as f64 * 16.0) as i32;
             ps.vcl_cpb_fullness = ps.nal_cpb_fullness;
         }
-        let chan = EngineChannel::new(&rm.device, &rm.space, NV2080_ENGINE_TYPE_NVENC0, class, 0)
+        let chan = EngineChannel::encode(&rm.device, &rm.space, class, cfg.engine as usize)
             .map_err(|source|EncError::ChannelInit {stage:"channel/timeline construction",source})?;
         let av1_hq = av1 && (cfg.quality || cfg.bframes > 0);
         let assembly_capacity = bs[0].size.checked_mul(2).and_then(|n| n.checked_add(65536))
@@ -2420,16 +2420,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn other_engines_match_host_c_shim_rejection() {
-        let cfg = EncConfig {
-            engine: 1,
-            width: 642,
-            height: 362,
-            ..Default::default()
-        };
-        assert!(
-            matches!(Encoder::open(&cfg), Err(VideoError::Unsupported(message)) if message == "only NVENC0 is supported")
-        );
+    fn invalid_engine_ordinals_fail_before_device_open() {
+        for engine in [-1, 4] {
+            let cfg = EncConfig { engine, width: 642, height: 362, ..Default::default() };
+            assert!(matches!(Encoder::open_checked(&cfg, None),
+                Err(EncError::InvalidConfig { field: "engine" })));
+        }
     }
 
     #[test]

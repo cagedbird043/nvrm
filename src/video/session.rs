@@ -13,7 +13,7 @@
 //!   copy engine understands through SET_SRC_BLOCK_SIZE.GOB_KIND (measured
 //!   2026-10-14, see video/README.md).
 use super::{
-    channel::{wait_sync_file, EngineChannel, NV2080_ENGINE_TYPE_NVDEC0},
+    channel::{wait_sync_file, EngineChannel},
     hdr::HdrStaticMetadata,
     open_render_node, open_rm, Allocator, BuildContext, CodecDecoder, DecodeJob, Job, NvdecGen,
     PictureInfo, SurfaceLayout, SurfaceRef, VResult, VideoDevice, VideoError, FORMAT_NV12,
@@ -449,7 +449,7 @@ impl Session {
         let (device, _) = open_rm(Some(dev.pci))?;
         let drm = open_render_node(dev.pci)?;
         let space = AddressSpace::new(&device)?;
-        let nvdec = EngineChannel::new(&device, &space, NV2080_ENGINE_TYPE_NVDEC0, class, 4)?;
+        let nvdec = EngineChannel::decode(&device, &space, class)?;
         let copy = CopyEngine::new(&device, &space)?;
         let mut side = Vec::new();
         codec.allocate(

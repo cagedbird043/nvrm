@@ -190,6 +190,14 @@ impl Compat {
                 })
     }
     pub(crate) fn control_layout(&self, command: u32) -> Result<&'static str> {
+        // GET_ENGINES uses the same count + aligned NvP64 wire as GET_CLASSLIST.
+        // probe-video.py checks this equivalence on both ABIs without changing
+        // the fingerprint of deployed maps.
+        if command == 0x20800123 {
+            let layout = self.control_layout(0x800201)?;
+            self.require_same_layout(layout)?;
+            return Ok(layout);
+        }
         let (constant, layout) = match command {
             0x20800301 => (
                 "NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION",
@@ -1003,6 +1011,7 @@ mod tests {
             control!(0x205, abi::GpuInfo::default());
             control!(0xd01, [1u32, 0, 0]);
             control!(0x800201, abi::ClassList::default());
+            control!(0x20800123, abi::ClassList::default());
             control!(0x801c02, crate::video::BspCapsV2::default());
             control!(0x20800110, [0u32; 17]);
             control!(0x20800403, 0u64);

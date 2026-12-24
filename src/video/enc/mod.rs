@@ -9,7 +9,7 @@
 //! `headers`, `av1_config`, `wait`, and `av1_show_existing` append to reusable
 //! caller-owned byte vectors. Input-plane strides are in bytes, including P010
 //! and X444 (little-endian 16-bit samples with the ten bits in the high bits).
-//! Only NVENC0 is exposed, matching the host C core's RM shim.
+//! Engine zero selects the first enabled NVENC instance, not necessarily NVENC0.
 //! [`Encoder::ext_input`] accepts an input GPU VA in the session address space.
 //! `ENC_DUMP_SETUP=DIR` writes each complete 4096-byte setup as `encN.bin`.
 //!

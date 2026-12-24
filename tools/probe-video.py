@@ -67,6 +67,7 @@ def one(tag):
             assert len(have) == 1, (tag, path, have)
             return have[0]
         headers = ['nvos.h', 'nvmisc.h', 'class/cl2080.h'] + [pick(q[0]) for q in QUERIES if not isinstance(q[0], str)]
+        headers += ['ctrl/ctrl0080/ctrl0080gpu.h', 'ctrl/ctrl2080/ctrl2080gpu.h']
         for header in headers:
             copy(header)
         keys = []
@@ -94,6 +95,19 @@ def one(tag):
                     value(constant, constant)
             found[cmd] = (typ, fields, constants, present)
         source = '#include <stddef.h>\n' + ''.join('#include <' + h + '>\n' for h in headers)
+        source += '''
+typedef NV2080_CTRL_GPU_GET_ENGINES_PARAMS Engines;
+typedef NV0080_CTRL_GPU_GET_CLASSLIST_PARAMS Classes;
+_Static_assert(NV2080_CTRL_CMD_GPU_GET_ENGINES == 0x20800123, "engine query");
+_Static_assert(sizeof(Engines) == sizeof(Classes) && _Alignof(Engines) == _Alignof(Classes), "list ABI");
+#define SAME_FIELD(a,b) (offsetof(Engines,a) == offsetof(Classes,b) && sizeof(((Engines*)0)->a) == sizeof(((Classes*)0)->b))
+_Static_assert(SAME_FIELD(engineCount,numClasses) && SAME_FIELD(engineList,classList), "list fields");
+_Static_assert(NV2080_ENGINE_TYPE_NVENC0 == 0x1b && NV2080_ENGINE_TYPE_NVENC1 == 0x1c &&
+               NV2080_ENGINE_TYPE_NVENC2 == 0x1d, "NVENC types");
+#ifdef NV2080_ENGINE_TYPE_NVENC3
+_Static_assert(NV2080_ENGINE_TYPE_NVENC3 == 0x3f, "NVENC3 type");
+#endif
+'''
         source += 'const unsigned int probe[] __attribute__((section(".vdabi"),used)) = {' + ','.join(exprs or ['0']) + '};\n'
         src = tmp / 'probe.c'
         src.write_text(source)

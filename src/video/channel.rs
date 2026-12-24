@@ -8,7 +8,7 @@
 //! Stock reference (NVDEC): per-picture submission order and status
 //! handling, stock libnvcuvid 615.71.09 at ELF 0x141d50; stock waits on its
 //! own shared semaphore between the two NVDEC engines, we use one engine.
-//! NVENC: the same channel sequence with engineType NVENC0 and the object
+//! NVENC: the same channel sequence with an enumerated runlist and the object
 //! bound on subchannel 0 (mickys/nvenc docs/design.md "M1 notes", MIT).
 use super::{VResult, VideoError};
 use crate::{
@@ -18,9 +18,20 @@ use crate::{
 };
 use std::{os::fd::AsRawFd, rc::Rc, time::Duration};
 
-pub const NV2080_ENGINE_TYPE_NVDEC0: u32 = 0x13;
-/// cl2080_notification.h: NV2080_ENGINE_TYPE_NVENC0 = MSENC = 0x1b.
-pub const NV2080_ENGINE_TYPE_NVENC0: u32 = 0x1b;
+const NV2080_ENGINE_TYPE_NVDEC0: u32 = 0x13;
+// cl2080_notification.h: NVENC3 is not contiguous with NVENC0..2.
+const NVENC_TYPES: [u32; 4] = [0x1b, 0x1c, 0x1d, 0x3f];
+
+fn nvenc_binding(engines: &[u32], ordinal: usize) -> VResult<(u32, u32)> {
+    NVENC_TYPES.iter().enumerate()
+        .filter(|(_, ty)| engines.contains(ty))
+        .nth(ordinal)
+        .map(|(instance, &ty)| (ty, instance as u32))
+        .ok_or_else(|| VideoError::Unsupported(format!(
+            "NVENC ordinal {ordinal} unavailable in RM engine list {engines:#x?}"
+        )))
+}
+
 const ENTRIES: usize = 1024;
 const COMMAND_BYTES: usize = 65536;
 
@@ -47,14 +58,34 @@ pub struct EngineChannel {
 }
 
 impl EngineChannel {
+    pub fn decode(device: &Rc<Device>, space: &AddressSpace, class: u32) -> VResult<Self> {
+        Self::new(device, space, NV2080_ENGINE_TYPE_NVDEC0, 0, class, 4)
+    }
+
+    pub fn encode(device: &Rc<Device>, space: &AddressSpace, class: u32, ordinal: usize) -> VResult<Self> {
+        // GET_ENGINES checks the supplied capacity before writing the list.
+        let mut engines = [0u32; 128];
+        let mut query = crate::abi::ClassList {
+            count: engines.len() as u32,
+            classes: engines.as_mut_ptr() as u64,
+            ..Default::default()
+        };
+        device.client.control(device.subdevice, 0x20800123, &mut query)?;
+        let list = engines.get(..query.count as usize)
+            .ok_or_else(|| VideoError::DeviceLost("invalid RM engine count".into()))?;
+        let (engine, instance) = nvenc_binding(list, ordinal)?;
+        Self::new(device, space, engine, instance, class, 0)
+    }
+
     /// `engine`: NV2080_ENGINE_TYPE_* of the runlist; `class`: the engine
     /// object (NVDEC 0xc9b0.., NVENC 0xc9b7..), allocated with
     /// NV_BSP/NV_MSENC_ALLOCATION_PARAMETERS (same layout); `subchannel`: where
     /// SET_OBJECT binds it (NVDEC 4 as stock, NVENC 0).
-    pub fn new(
+    fn new(
         device: &Rc<Device>,
         space: &AddressSpace,
         engine: u32,
+        engine_instance: u32,
         class: u32,
         subchannel: u32,
     ) -> VResult<Self> {
@@ -134,6 +165,7 @@ impl EngineChannel {
         }
         let mut engine_params = crate::abi::VideoDecoder {
             size: std::mem::size_of::<crate::abi::VideoDecoder>() as u32,
+            engine_instance,
             ..Default::default()
         };
         let engine_object = Object::new(
@@ -326,6 +358,16 @@ impl Drop for EngineChannel {
 #[cfg(test)]
 mod tests {
     use super::nvdec_usermode_class;
+    #[test]
+    fn nvenc_runlist_and_object_use_the_same_physical_instance() {
+        use super::nvenc_binding;
+        assert_eq!(nvenc_binding(&[0x13, 0x1c], 0).unwrap(), (0x1c, 1));
+        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1b], 0).unwrap(), (0x1b, 0));
+        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1d], 0).unwrap(), (0x1d, 2));
+        assert_eq!(nvenc_binding(&[0x3f, 0x1d, 0x1d], 1).unwrap(), (0x3f, 3));
+        assert!(nvenc_binding(&[0x13, 0x1e], 0).is_err());
+        assert!(nvenc_binding(&[0x1c], 1).is_err());
+    }
     #[test]
     fn fence_timeout_keeps_structured_ticket() {
         use std::os::fd::AsRawFd;

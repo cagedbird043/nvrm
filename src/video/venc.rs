@@ -1,10 +1,10 @@
 //! C ABI for the NVENC encoder core (video/nv_venc.h): the RM services it needs
-//! (memory with CPU and GPU mappings, a channel on NVENC0 with its engine
+//! (memory with CPU and GPU mappings, a channel on the first available NVENC engine,
 //! object, submission and completion) on top of this crate's RM client. The
 //! picture setups and methods are the core's; this side only owns kernel
 //! objects and their lifetimes.
 use super::{
-    channel::{EngineChannel, NV2080_ENGINE_TYPE_NVENC0},
+    channel::EngineChannel,
     ffi::{guard, null},
     open_render_node, open_rm, VResult, VideoError,
 };
@@ -199,7 +199,7 @@ pub unsafe extern "C" fn nv_venc_mem_free(d: *mut NvVencDevice, id: u64) {
     });
 }
 
-/// A channel on NVENC0 with an engine object of `class`, bound on subchannel 0.
+/// A channel on the first available NVENC with `class` bound on subchannel 0.
 ///
 /// # Safety
 /// Valid device; `out` writable.
@@ -212,7 +212,7 @@ pub unsafe extern "C" fn nv_venc_channel_create(
     guard(|| {
         null(out, "out")?;
         let d = dev(d)?;
-        let ch = EngineChannel::new(&d.device, &d.space, NV2080_ENGINE_TYPE_NVENC0, class, 0)?;
+        let ch = EngineChannel::encode(&d.device, &d.space, class, 0)?;
         let id = d.id();
         d.channels.insert(id, ch);
         // SAFETY: checked non-NULL.
